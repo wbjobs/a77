@@ -1,0 +1,692 @@
+"""
+API路由模块
+
+定义所有RESTful API端点，包括：
+- 文件上传与数据集管理
+- 图表创建与查询
+- DAG图查询
+- 影响分析与血缘追踪
+"""
+
+from flask import Blueprint, request, jsonify, current_app
+
+from .data_service import (
+    DatasetManager,
+    parse_file,
+)
+from .models import DAGManager
+from .lineage_service import LineageService
+
+
+# 创建Blueprint
+api_bp = Blueprint('api', __name__, url_prefix='/api')
+
+
+def get_services():
+    """
+    获取全局服务实例
+
+    Returns:
+        (dataset_manager, dag_manager, lineage_service)
+    """
+    return (
+        current_app.config['DATASET_MANAGER'],
+        current_app.config['DAG_MANAGER'],
+        current_app.config['LINEAGE_SERVICE'],
+    )
+
+
+@api_bp.route('/upload', methods=['POST'])
+def upload_file():
+    """
+    上传CSV/Excel文件
+
+    Request (multipart/form-data):
+        file: 上传的文件 (.csv, .xlsx, .xls)
+
+    Response (200 OK):
+        {
+            "success": true,
+            "dataset_id": "uuid",
+            "filename": "文件名",
+            "row_count": 100,
+            "column_count": 5,
+            "columns": [
+                {
+                    "name": "列名",
+                    "dtype": "int64",
+                    "semantic_type": "number",
+                    "nullable": false,
+                    "unique_count": 10,
+                    "sample_values": [...],
+                    "min": 0,
+                    "max": 100,
+                    "mean": 50
+                },
+                ...
+            ],
+            "preview": [...],
+            "message": "上传成功"
+        }
+
+    Response (400 Bad Request):
+        {"success": false, "message": "错误信息"}
+    """
+    dataset_manager, _, _ = get_services()
+
+    # 检查是否有文件
+    if 'file' not in request.files:
+        return jsonify({
+            'success': False,
+            'message': 'No file provided',
+        }), 400
+
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({
+            'success': False,
+            'message': 'Empty filename',
+        }), 400
+
+    # 解析文件
+    success, df, error = parse_file(file)
+    if not success:
+        return jsonify({
+            'success': False,
+            'message': error or 'Failed to parse file',
+        }), 400
+
+    # 创建数据集
+    dataset_id = dataset_manager.create_dataset(df, filename=file.filename)
+
+    # 获取数据集信息和预览
+    info = dataset_manager.get_dataset_info(dataset_id)
+    preview = dataset_manager.get_preview(dataset_id, limit=100)
+
+    return jsonify({
+        'success': True,
+        'dataset_id': dataset_id,
+        'filename': info.get('filename', file.filename),
+        'row_count': info.get('row_count', 0),
+        'column_count': info.get('column_count', 0),
+        'columns': info.get('columns', []),
+        'preview': preview or [],
+        'data_hash': info.get('data_hash', ''),
+        'message': 'File uploaded successfully',
+    }), 200
+
+
+@api_bp.route('/dataset/<dataset_id>', methods=['GET'])
+def get_dataset(dataset_id):
+    """
+    获取数据集元数据和预览数据
+
+    Path Parameters:
+        dataset_id: 数据集ID
+
+    Query Parameters:
+        limit: 预览行数，默认100
+
+    Response (200 OK):
+        {
+            "success": true,
+            "dataset_id": "uuid",
+            "info": {
+                "id": "uuid",
+                "filename": "文件名",
+                "row_count": 100,
+                "column_count": 5,
+                "columns": [...],
+                "created_at": "2024-01-01T00:00:00",
+                "data_hash": "hash"
+            },
+            "preview": [...]
+        }
+
+    Response (404 Not Found):
+        {"success": false, "message": "Dataset not found"}
+    """
+    dataset_manager, _, _ = get_services()
+
+    limit = request.args.get('limit', 100, type=int)
+    limit = max(1, min(limit, 1000))
+
+    info = dataset_manager.get_dataset_info(dataset_id)
+    if not info:
+        return jsonify({
+            'success': False,
+            'message': f'Dataset {dataset_id} not found',
+        }), 404
+
+    preview = dataset_manager.get_preview(dataset_id, limit=limit)
+
+    return jsonify({
+        'success': True,
+        'dataset_id': dataset_id,
+        'info': info,
+        'preview': preview or [],
+    }), 200
+
+
+@api_bp.route('/dataset/<dataset_id>/update', methods=['POST'])
+def update_dataset_cell(dataset_id):
+    """
+    修改原始数据的单元格，触发影响分析
+
+    Path Parameters:
+        dataset_id: 数据集ID
+
+    Request Body (JSON):
+        {
+            "row_index": 0,
+            "column_name": "销售额",
+            "new_value": 10000
+        }
+
+    Response (200 OK):
+        {
+            "success": true,
+            "dataset_id": "uuid",
+            "updated": {
+                "row_index": 0,
+                "column_name": "销售额",
+                "old_value": 5000,
+                "new_value": 10000
+            },
+            "impact_analysis": {
+                "modified_cell": {...},
+                "affected_charts": [...],
+                "total_affected": 2
+            },
+            "refreshed_charts": 2,
+            "message": "Cell updated successfully"
+        }
+
+    Response (400 Bad Request):
+        {"success": false, "message": "错误信息"}
+    """
+    dataset_manager, _, lineage_service = get_services()
+
+    data = request.get_json()
+    if not data:
+        return jsonify({
+            'success': False,
+            'message': 'Request body is required',
+        }), 400
+
+    row_index = data.get('row_index')
+    column_name = data.get('column_name')
+    new_value = data.get('new_value')
+
+    if row_index is None or column_name is None:
+        return jsonify({
+            'success': False,
+            'message': 'row_index and column_name are required',
+        }), 400
+
+    if not isinstance(row_index, int):
+        return jsonify({
+            'success': False,
+            'message': 'row_index must be an integer',
+        }), 400
+
+    # 获取旧值（更新前）
+    df = dataset_manager.get_dataset(dataset_id)
+    old_val = None
+    if df is not None and 0 <= row_index < len(df) and column_name in df.columns:
+        old_val = df.at[row_index, column_name]
+        import pandas as pd
+        import numpy as np
+        if pd.isna(old_val):
+            old_val = None
+        elif isinstance(old_val, (np.integer,)):
+            old_val = int(old_val)
+        elif isinstance(old_val, (np.floating,)):
+            old_val = float(old_val) if not (np.isnan(old_val) or np.isinf(old_val)) else None
+
+    # 更新单元格
+    success, error, _ = dataset_manager.update_cell(
+        dataset_id, row_index, column_name, new_value
+    )
+    if not success:
+        return jsonify({
+            'success': False,
+            'message': error or 'Failed to update cell',
+        }), 400
+
+    # 执行影响分析
+    impact_analysis = lineage_service.analyze_impact(
+        dataset_id, row_index, column_name, old_val, new_value
+    )
+
+    # 刷新受影响的图表数据
+    refreshed_count = lineage_service.refresh_all_charts_for_dataset(dataset_id)
+
+    return jsonify({
+        'success': True,
+        'dataset_id': dataset_id,
+        'updated': {
+            'row_index': row_index,
+            'column_name': column_name,
+            'old_value': old_val,
+            'new_value': new_value,
+        },
+        'impact_analysis': impact_analysis,
+        'refreshed_charts': refreshed_count,
+        'message': 'Cell updated successfully',
+    }), 200
+
+
+@api_bp.route('/chart/create', methods=['POST'])
+def create_chart():
+    """
+    创建图表，生成血缘链路
+
+    Request Body (JSON):
+        {
+            "dataset_id": "uuid",
+            "chart_type": "bar",
+            "x_field": "月份",
+            "y_fields": ["销售额", "利润"],
+            "filters": [
+                {"column": "地区", "operator": "in", "value": ["华东", "华南"]}
+            ],
+            "group_by": ["地区"],
+            "aggregations": {
+                "销售额": "sum",
+                "利润": "sum"
+            },
+            "sort": [
+                {"column": "销售额_sum", "order": "desc"}
+            ],
+            "title": "各地区销售统计"
+        }
+
+    Response (200 OK):
+        {
+            "success": true,
+            "chart_id": "chart_xxx",
+            "lineage": {
+                "chart_id": "chart_xxx",
+                "lineage_nodes": ["raw_xxx", "filter_xxx", "group_xxx", "chart_xxx"],
+                "steps_info": {
+                    "filter": "filter_xxx",
+                    "group_agg": "group_xxx"
+                },
+                "lineage_path": [...]
+            },
+            "chart_data": {
+                "config": {...},
+                "data": [...]
+            },
+            "message": "Chart created successfully"
+        }
+
+    Response (400 Bad Request):
+        {"success": false, "message": "错误信息"}
+    """
+    _, _, lineage_service = get_services()
+
+    chart_config = request.get_json()
+    if not chart_config:
+        return jsonify({
+            'success': False,
+            'message': 'Request body is required',
+        }), 400
+
+    dataset_id = chart_config.get('dataset_id')
+    if not dataset_id:
+        return jsonify({
+            'success': False,
+            'message': 'dataset_id is required',
+        }), 400
+
+    # 创建图表流水线
+    success, chart_id, lineage_info, error = lineage_service.create_chart_pipeline(chart_config)
+    if not success:
+        return jsonify({
+            'success': False,
+            'message': error or 'Failed to create chart',
+        }), 400
+
+    # 获取图表数据
+    chart_data = lineage_service.get_chart_data(chart_id)
+
+    return jsonify({
+        'success': True,
+        'chart_id': chart_id,
+        'lineage': lineage_info,
+        'chart_data': chart_data,
+        'message': 'Chart created successfully',
+    }), 200
+
+
+@api_bp.route('/chart/<chart_id>', methods=['GET'])
+def get_chart(chart_id):
+    """
+    获取图表数据和配置
+
+    Path Parameters:
+        chart_id: 图表ID
+
+    Response (200 OK):
+        {
+            "success": true,
+            "chart_id": "chart_xxx",
+            "config": {...},
+            "data": [...],
+            "node": {...},
+            "lineage_nodes": [...]
+        }
+
+    Response (404 Not Found):
+        {"success": false, "message": "Chart not found"}
+    """
+    _, _, lineage_service = get_services()
+
+    chart_data = lineage_service.get_chart_data(chart_id)
+    if not chart_data:
+        return jsonify({
+            'success': False,
+            'message': f'Chart {chart_id} not found',
+        }), 404
+
+    return jsonify({
+        'success': True,
+        **chart_data,
+    }), 200
+
+
+@api_bp.route('/dag', methods=['GET'])
+def get_dag():
+    """
+    获取完整DAG（所有节点和边）
+
+    Response (200 OK):
+        {
+            "success": true,
+            "nodes": [
+                {
+                    "id": "raw_xxx",
+                    "type": "raw_data",
+                    "parent_ids": [],
+                    "operation": "原始数据集",
+                    "data_hash": "hash",
+                    "metadata": {...}
+                },
+                ...
+            ],
+            "edges": [
+                {"source": "raw_xxx", "target": "filter_xxx"},
+                ...
+            ],
+            "stats": {
+                "total_nodes": 10,
+                "total_edges": 8,
+                "by_type": {
+                    "raw_data": 1,
+                    "filter": 2,
+                    "group_agg": 2,
+                    "sort": 1,
+                    "chart": 4
+                }
+            }
+        }
+    """
+    _, dag_manager, _ = get_services()
+
+    dag_dict = dag_manager.to_dict()
+    nodes = dag_dict['nodes']
+    edges = dag_dict['edges']
+
+    # 统计各类型节点数量
+    by_type = {}
+    for node in nodes:
+        node_type = node.get('type', 'unknown')
+        by_type[node_type] = by_type.get(node_type, 0) + 1
+
+    stats = {
+        'total_nodes': len(nodes),
+        'total_edges': len(edges),
+        'by_type': by_type,
+    }
+
+    return jsonify({
+        'success': True,
+        'nodes': nodes,
+        'edges': edges,
+        'stats': stats,
+    }), 200
+
+
+@api_bp.route('/impact/<dataset_id>', methods=['GET'])
+def get_impact(dataset_id):
+    """
+    获取某个数据修改的影响范围，返回受影响的chart_id列表和影响分数
+
+    Path Parameters:
+        dataset_id: 数据集ID
+
+    Query Parameters:
+        row: 行索引 (int)
+        col: 列名 (str)
+        old_val: 旧值 (可选)
+        new_val: 新值 (可选)
+
+    Response (200 OK):
+        {
+            "success": true,
+            "modified_cell": {
+                "dataset_id": "uuid",
+                "row": 0,
+                "col": "销售额",
+                "old_val": 5000,
+                "new_val": 10000
+            },
+            "affected_charts": [
+                {
+                    "chart_id": "chart_xxx",
+                    "chart_type": "bar",
+                    "title": "销售统计",
+                    "score": 0.75,
+                    "impact_factors": {
+                        "axis_field": true,
+                        "group_field": false,
+                        "agg_field": true,
+                        "filter_match": true,
+                        "sort_field": false
+                    },
+                    "lineage_path": [...]
+                }
+            ],
+            "total_affected": 1
+        }
+
+    Response (400 Bad Request):
+        {"success": false, "message": "错误信息"}
+    """
+    dataset_manager, _, lineage_service = get_services()
+
+    row = request.args.get('row')
+    col = request.args.get('col')
+    old_val = request.args.get('old_val')
+    new_val = request.args.get('new_val')
+
+    if row is None or col is None:
+        return jsonify({
+            'success': False,
+            'message': 'row and col query parameters are required',
+        }), 400
+
+    try:
+        row = int(row)
+    except (ValueError, TypeError):
+        return jsonify({
+            'success': False,
+            'message': 'row must be an integer',
+        }), 400
+
+    # 检查数据集是否存在
+    df = dataset_manager.get_dataset(dataset_id)
+    if df is None:
+        return jsonify({
+            'success': False,
+            'message': f'Dataset {dataset_id} not found',
+        }), 404
+
+    # 如果未指定old_val，尝试从数据集中获取当前值
+    if old_val is None and 0 <= row < len(df) and col in df.columns:
+        import pandas as pd
+        import numpy as np
+        current_val = df.at[row, col]
+        if pd.isna(current_val):
+            old_val = None
+        elif isinstance(current_val, (np.integer,)):
+            old_val = int(current_val)
+        elif isinstance(current_val, (np.floating,)):
+            old_val = float(current_val) if not (np.isnan(current_val) or np.isinf(current_val)) else None
+        else:
+            old_val = current_val
+
+    # 尝试类型转换new_val
+    if new_val is not None and col in df.columns:
+        import pandas as pd
+        col_dtype = df[col].dtype
+        try:
+            if pd.api.types.is_numeric_dtype(col_dtype):
+                new_val = float(new_val) if '.' in str(new_val) else int(new_val)
+            elif pd.api.types.is_bool_dtype(col_dtype):
+                if isinstance(new_val, str):
+                    new_val = new_val.lower() in ('true', '1', 'yes')
+        except (ValueError, TypeError):
+            pass
+
+    # 执行影响分析
+    impact_result = lineage_service.analyze_impact(
+        dataset_id, row, col, old_val, new_val
+    )
+
+    return jsonify({
+        'success': True,
+        **impact_result,
+    }), 200
+
+
+@api_bp.route('/lineage/<chart_id>', methods=['GET'])
+def get_lineage(chart_id):
+    """
+    获取某个图表的血缘链路
+
+    Path Parameters:
+        chart_id: 图表ID
+
+    Response (200 OK):
+        {
+            "success": true,
+            "chart_id": "chart_xxx",
+            "chart_type": "bar",
+            "title": "销售统计",
+            "lineage_nodes": [...],
+            "lineage_edges": [...],
+            "config": {...}
+        }
+
+    Response (404 Not Found):
+        {"success": false, "message": "Chart not found"}
+    """
+    _, _, lineage_service = get_services()
+
+    lineage_info = lineage_service.get_lineage_for_chart(chart_id)
+    if not lineage_info:
+        return jsonify({
+            'success': False,
+            'message': f'Chart {chart_id} not found',
+        }), 404
+
+    return jsonify({
+        'success': True,
+        **lineage_info,
+    }), 200
+
+
+@api_bp.route('/datasets', methods=['GET'])
+def list_datasets():
+    """
+    列出所有数据集
+
+    Response (200 OK):
+        {
+            "success": true,
+            "datasets": [
+                {
+                    "id": "uuid",
+                    "filename": "文件名",
+                    "row_count": 100,
+                    "column_count": 5,
+                    ...
+                },
+                ...
+            ]
+        }
+    """
+    dataset_manager, _, _ = get_services()
+
+    return jsonify({
+        'success': True,
+        'datasets': dataset_manager.list_datasets(),
+    }), 200
+
+
+@api_bp.route('/charts', methods=['GET'])
+def list_charts():
+    """
+    列出所有图表
+
+    Response (200 OK):
+        {
+            "success": true,
+            "charts": [
+                {
+                    "chart_id": "chart_xxx",
+                    "chart_type": "bar",
+                    "title": "销售统计",
+                    "dataset_id": "uuid",
+                    "data_row_count": 10
+                },
+                ...
+            ]
+        }
+    """
+    _, dag_manager, lineage_service = get_services()
+
+    chart_nodes = dag_manager.get_nodes_by_type('chart')
+    charts = []
+    for node in chart_nodes:
+        chart_data = lineage_service.get_chart_data(node.id)
+        if chart_data:
+            charts.append({
+                'chart_id': node.id,
+                'chart_type': node.metadata.get('chart_type', ''),
+                'title': node.metadata.get('title', ''),
+                'dataset_id': node.metadata.get('dataset_id', ''),
+                'data_row_count': len(chart_data.get('data', [])),
+            })
+
+    return jsonify({
+        'success': True,
+        'charts': charts,
+    }), 200
+
+
+@api_bp.route('/health', methods=['GET'])
+def health_check():
+    """
+    健康检查端点
+
+    Response (200 OK):
+        {"status": "ok", "message": "Data Lineage Platform API is running"}
+    """
+    return jsonify({
+        'status': 'ok',
+        'message': 'Data Lineage Platform API is running',
+    }), 200

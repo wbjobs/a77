@@ -1,0 +1,244 @@
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
+    Arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+  background: #f0f2f5;
+}
+
+.app-layout {
+  min-height: 100vh;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  background: linear-gradient(135deg, #001529 0%, #003a8c 100%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+}
+
+.app-sider {
+  background: #fff;
+  border-right: 1px solid #e8e8e8;
+  position: sticky;
+  top: 64px;
+  height: calc(100vh - 64px);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.app-sider .ant-layout-sider-children {
+  padding: 0;
+}
+
+.sider-content {
+  padding: 20px 16px;
+}
+
+.app-content {
+  padding: 20px 24px;
+  background: #f0f2f5;
+  min-height: calc(100vh - 64px);
+}
+
+.tab-content {
+  background: transparent;
+}
+
+.data-section {
+  margin-bottom: 24px;
+}
+
+.charts-section {
+  margin-top: 24px;
+}
+
+.lineage-tab {
+  padding: 0;
+}
+
+.preview-card,
+.chart-builder-card,
+.chart-list-card,
+.lineage-card {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  border-radius: 8px;
+  border: 1px solid #e8e8e8;
+}
+
+.preview-card {
+  margin-bottom: 0;
+}
+
+.editable-row .editing-cell {
+  padding: 0 !important;
+}
+
+.editable-row .editing-cell .ant-input-number,
+.editable-row .editing-cell .ant-input {
+  border: 1px solid #1890ff;
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.1);
+}
+
+.editable-row .view-cell {
+  padding: 6px 12px;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  transition: background 0.2s;
+}
+
+.editable-row:hover .view-cell {
+  background: #f5f5f5;
+}
+
+.field-panel {
+  max-height: 400px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.field-item:hover {
+  border-color: #1890ff !important;
+  background: #e6f7ff !important;
+  transform: translateX(2px);
+  box-shadow: 0 2px 6px rgba(24, 144, 255, 0.15);
+}
+
+.field-item.dragging {
+  cursor: grabbing !important;
+  box-shadow: 0 4px 12px rgba(24, 144, 255, 0.2);
+}
+
+.file-uploader {
+  border-radius: 8px !important;
+  transition: all 0.3s;
+}
+
+.file-uploader:hover {
+  border-color: #1890ff !important;
+  background: #f0f9ff !important;
+}
+
+.file-uploader .ant-upload-drag {
+  border-radius: 8px;
+  padding: 24px 16px !important;
+}
+
+.chart-card {
+  transition: all 0.3s;
+  border-radius: 8px;
+}
+
+.chart-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12) !important;
+}
+
+.chart-card.has-impact {
+  animation: pulse-impact 2s ease-in-out infinite;
+}
+
+@keyframes pulse-impact {
+  0%, 100% {
+    box-shadow: 0 2px 8px rgba(245, 34, 45, 0.2);
+  }
+  50% {
+    box-shadow: 0 4px 16px rgba(245, 34, 45, 0.35);
+  }
+}
+
+.lineage-svg {
+  display: block;
+  border: 1px solid #e8e8e8;
+  user-select: none;
+}
+
+.lineage-svg .node-group {
+  transition: opacity 0.3s;
+}
+
+.lineage-svg .links line {
+  transition: stroke 0.3s, stroke-width 0.3s, stroke-opacity 0.3s;
+}
+
+.lineage-card {
+  position: relative;
+}
+
+.ant-tabs {
+  background: transparent;
+}
+
+.ant-tabs > .ant-tabs-nav {
+  background: #fff;
+  padding: 0 16px;
+  border-radius: 8px 8px 0 0;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #e8e8e8;
+}
+
+.ant-tabs-tab {
+  font-weight: 500;
+}
+
+.ant-card-head {
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.ant-table {
+  font-size: 13px;
+}
+
+.ant-table-thead > tr > th {
+  background: #fafafa !important;
+  font-weight: 600;
+}
+
+.ant-tag {
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f1f1f1;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c1c1c1;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a8a8a8;
+}
+
+@media (max-width: 768px) {
+  .app-header {
+    padding: 0 12px;
+  }
+
+  .app-content {
+    padding: 12px;
+  }
+
+  .sider-content {
+    padding: 12px 8px;
+  }
+}
