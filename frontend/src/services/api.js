@@ -384,3 +384,128 @@ export const getDataset = async (datasetId, limit = 100) => {
 };
 
 export default api;
+
+// ============================================================
+//  故事线 (Story) API
+// ============================================================
+
+export const listStories = async (datasetId = '') => {
+  try {
+    const params = datasetId ? `?dataset_id=${datasetId}` : '';
+    const r = await api.get(`/api/stories${params}`);
+    return r.data.stories || [];
+  } catch (e) {
+    console.error('获取故事线列表失败:', e);
+    return [];
+  }
+};
+
+export const createStory = async ({ title, dataset_id, description = '' }) => {
+  const r = await api.post('/api/story', { title, dataset_id, description });
+  if (!r.data.success) throw new Error(r.data.message || '创建失败');
+  return r.data.story;
+};
+
+export const getStory = async (storyId) => {
+  const r = await api.get(`/api/story/${storyId}`);
+  if (!r.data.success) throw new Error(r.data.message || '获取失败');
+  return r.data.story;
+};
+
+export const updateStory = async (storyId, data) => {
+  const r = await api.put(`/api/story/${storyId}`, data);
+  if (!r.data.success) throw new Error(r.data.message || '更新失败');
+  return r.data.story;
+};
+
+export const deleteStory = async (storyId) => {
+  const r = await api.delete(`/api/story/${storyId}`);
+  return r.data.success;
+};
+
+// ---- 节点 API ----
+
+export const addStoryNode = async (storyId, nodeData) => {
+  const r = await api.post(`/api/story/${storyId}/nodes`, nodeData);
+  if (!r.data.success) throw new Error(r.data.message || '添加节点失败');
+  return r.data.node;
+};
+
+export const updateStoryNode = async (storyId, nodeId, data) => {
+  const r = await api.put(`/api/story/${storyId}/node/${nodeId}`, data);
+  if (!r.data.success) throw new Error(r.data.message || '更新节点失败');
+  return r.data.node;
+};
+
+export const deleteStoryNode = async (storyId, nodeId) => {
+  const r = await api.delete(`/api/story/${storyId}/node/${nodeId}`);
+  return r.data.success;
+};
+
+export const batchUpdateStoryNodes = async (storyId, nodes) => {
+  const r = await api.put(`/api/story/${storyId}/nodes/batch`, { nodes });
+  return r.data;
+};
+
+// ---- 连线 API ----
+
+export const addStoryEdge = async (storyId, edgeData) => {
+  const r = await api.post(`/api/story/${storyId}/edges`, edgeData);
+  if (!r.data.success) throw new Error(r.data.message || '添加连线失败');
+  return r.data.edge;
+};
+
+export const updateStoryEdge = async (storyId, edgeId, data) => {
+  const r = await api.put(`/api/story/${storyId}/edge/${edgeId}`, data);
+  if (!r.data.success) throw new Error(r.data.message || '更新连线失败');
+  return r.data.edge;
+};
+
+export const deleteStoryEdge = async (storyId, edgeId) => {
+  const r = await api.delete(`/api/story/${storyId}/edge/${edgeId}`);
+  return r.data.success;
+};
+
+// ---- 联动筛选 API ----
+
+export const computeLinkedFilters = async (storyId, triggerNodeId) => {
+  const r = await api.post(`/api/story/${storyId}/linked-filters`, {
+    trigger_node_id: triggerNodeId,
+  });
+  if (!r.data.success) throw new Error(r.data.message || '计算联动筛选失败');
+  return r.data;
+};
+
+// ---- 图表数据查询（带筛选）
+export const getChartWithFilters = async (chartId, extraFilters = []) => {
+  try {
+    const chartData = await getChart(chartId);
+    if (!extraFilters || extraFilters.length === 0) {
+      return chartData;
+    }
+    const config = chartData.chart_data?.config || chartData.config;
+    if (!config) return chartData;
+
+    const baseFilters = config.filters || [];
+    const mergedFilters = [...baseFilters, ...extraFilters];
+
+    const newConfig = {
+      ...config,
+      filters: mergedFilters,
+    };
+
+    const recreated = await generateChart({
+      dataset_id: config.dataset_id || '',
+      config: newConfig,
+    });
+    return {
+      ...chartData,
+      chart_data_raw: recreated.chart_data_raw,
+      chartData: recreated.chartData,
+      applied_filters: extraFilters,
+    };
+  } catch (e) {
+    console.warn('获取图表(带筛选)失败:', e);
+    return null;
+  }
+};

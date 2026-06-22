@@ -18,6 +18,7 @@ from src.data_service import DatasetManager
 from src.lineage_service import LineageService
 from src.api_routes import api_bp, register_services
 from src.cache_service import CacheService
+from src.story_service import StoryManager
 
 
 class NumpyJSONProvider(DefaultJSONProvider):
@@ -78,15 +79,17 @@ def create_app() -> Flask:
     dataset_manager = DatasetManager()
     dag_manager = DAGManager()
     lineage_service = LineageService(dataset_manager, dag_manager, cache=cache)
+    story_manager = StoryManager()
 
     # 将服务实例存储到app.config中
     app.config['DATASET_MANAGER'] = dataset_manager
     app.config['DAG_MANAGER'] = dag_manager
     app.config['LINEAGE_SERVICE'] = lineage_service
     app.config['CACHE_SERVICE'] = cache
+    app.config['STORY_MANAGER'] = story_manager
 
     # 注册API蓝图 + 传递服务引用
-    register_services(dataset_manager, dag_manager, lineage_service)
+    register_services(dataset_manager, dag_manager, lineage_service, story_manager)
     app.register_blueprint(api_bp)
 
     # 根路由

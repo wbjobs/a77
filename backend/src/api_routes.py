@@ -17,6 +17,7 @@ from .data_service import (
 )
 from .models import DAGManager
 from .lineage_service import LineageService
+from .story_service import StoryManager
 
 
 # 创建Blueprint
@@ -30,6 +31,7 @@ def register_services(
     dataset_manager: DatasetManager,
     dag_manager: DAGManager,
     lineage_service: LineageService,
+    story_manager: Optional[StoryManager] = None,
 ) -> None:
     """
     【显式注册服务】初始化时直接注入服务实例
@@ -38,6 +40,8 @@ def register_services(
     _services['dataset_manager'] = dataset_manager
     _services['dag_manager'] = dag_manager
     _services['lineage_service'] = lineage_service
+    if story_manager is not None:
+        _services['story_manager'] = story_manager
 
 
 def get_services():
@@ -57,6 +61,18 @@ def get_services():
         current_app.config['DAG_MANAGER'],
         current_app.config['LINEAGE_SERVICE'],
     )
+
+
+def get_story_manager() -> StoryManager:
+    """获取故事线管理器（优先显式注册）"""
+    if 'story_manager' in _services:
+        return _services['story_manager']
+    if hasattr(current_app, 'config') and 'STORY_MANAGER' in current_app.config:
+        return current_app.config['STORY_MANAGER']
+    # 兜底：懒加载
+    mgr = StoryManager()
+    _services['story_manager'] = mgr
+    return mgr
 
 
 @api_bp.route('/upload', methods=['POST'])
@@ -807,6 +823,278 @@ def clear_cache():
         'success': True,
         'cleared_count': count,
         'prefix': prefix or 'all',
+    }), 200
+
+
+# ============================================================
+#  【v3 新增】故事线 (Story) API
+# ============================================================
+
+@api_bp.route('/stories', methods=['GET'])
+def list_stories():
+    """
+    列出所有故事线（可按数据集过滤）
+
+    Query:
+        dataset_id: 可选，按数据集过滤
+
+    Response (200 OK):
+        {"success": true, "stories": [{"id":..., "title":..., "node_count":..., ...}]}
+    """
+    story_mgr = get_story_manager()
+    dataset_id = request.args.get('dataset_id', '')
+    stories = story_mgr.list_stories(dataset_id=dataset_id)
+    return jsonify({
+        'success': True,
+        'stories': [s.to_dict() for s in stories],
+        'total': len(stories),
+    }), 200
+
+
+@api_bp.route('/story', methods=['POST'])
+def create_story():
+    """
+    创建新故事线
+
+    Request Body:
+        {
+            "title": "销售数据报告",
+            "description": "2024年各地区销售分析",
+            "dataset_id": "uuid"
+        }
+
+    Response (200 OK):
+        {"success": true, "story": {...}}
+    """
+    story_mgr = get_story_manager()
+    data = request.get_json(silent=True) or {}
+    story = story_mgr.create_story(
+        title=data.get('title', '未命名故事线'),
+        dataset_id=data.get('dataset_id', ''),
+        description=data.get('description', ''),
+    )
+    return jsonify({
+        'success': True,
+        'story': story.to_dict(),
+    }), 201
+
+
+@api_bp.route('/story/<story_id>', methods=['GET'])
+def get_story(story_id):
+    """
+    获取故事线详情（含节点 + 连线）
+
+    Response (200 OK):
+        {"success": true, "story": {...}}
+    """
+    story_mgr = get_story_manager()
+    story = story_mgr.get_story(story_id)
+    if not story:
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    return jsonify({
+        'success': True,
+        'story': story.to_dict(),
+    }), 200
+
+
+@api_bp.route('/story/<story_id>', methods=['PUT'])
+def update_story(story_id):
+    """
+    更新故事线基本信息
+
+    Request Body:
+        {"title": "...", "description": "...", "canvas_config": {...}, ...}
+
+    Response:
+        {"success": true, "story": {...}}
+    """
+    story_mgr = get_story_manager()
+    data = request.get_json(silent=True) or {}
+    story = story_mgr.update_story(story_id, data)
+    if not story:
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    return jsonify({
+        'success': True,
+        'story': story.to_dict(),
+    }), 200
+
+
+@api_bp.route('/story/<story_id>', methods=['DELETE'])
+def delete_story(story_id):
+    """删除故事线"""
+    story_mgr = get_story_manager()
+    ok = story_mgr.delete_story(story_id)
+    if not ok:
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    return jsonify({'success': True, 'message': '删除成功'}), 200
+
+
+# ---- 节点 API ----
+
+@api_bp.route('/story/<story_id>/nodes', methods=['POST'])
+def add_story_node(story_id):
+    """
+    向画布添加节点（图表/文本/图片）
+
+    Request Body:
+        {
+            "node_type": "chart",         # chart | text | image
+            "position": {"x": 100, "y": 200},
+            "size": {"width": 400, "height": 300},
+            "chart_id": "chart_xxx",      # chart类型必填
+            "content": "标题文字",         # text类型用
+            "image_url": "https://..."    # image类型用
+            ...
+        }
+    """
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    node = story_mgr.add_node(story_id, data)
+    if not node:
+        return jsonify({'success': False, 'message': '添加节点失败'}), 400
+    return jsonify({
+        'success': True,
+        'node': node.to_dict(),
+    }), 201
+
+
+@api_bp.route('/story/<story_id>/node/<node_id>', methods=['PUT'])
+def update_story_node(story_id, node_id):
+    """更新节点（位置/大小/内容等）"""
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    node = story_mgr.update_node(story_id, node_id, data)
+    if not node:
+        return jsonify({'success': False, 'message': '节点不存在'}), 404
+    return jsonify({
+        'success': True,
+        'node': node.to_dict(),
+    }), 200
+
+
+@api_bp.route('/story/<story_id>/node/<node_id>', methods=['DELETE'])
+def delete_story_node(story_id, node_id):
+    """删除节点（同时删除相关连线）"""
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    ok = story_mgr.delete_node(story_id, node_id)
+    return jsonify({'success': ok, 'message': '删除成功' if ok else '节点不存在'}), (200 if ok else 404)
+
+
+@api_bp.route('/story/<story_id>/nodes/batch', methods=['PUT'])
+def batch_update_story_nodes(story_id):
+    """批量更新节点（拖拽保存用）"""
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    nodes = data.get('nodes', [])
+    count = story_mgr.batch_update_nodes(story_id, nodes)
+    return jsonify({
+        'success': True,
+        'updated_count': count,
+    }), 200
+
+
+# ---- 连线 API ----
+
+@api_bp.route('/story/<story_id>/edges', methods=['POST'])
+def add_story_edge(story_id):
+    """
+    添加连线（箭头 + 联动筛选）
+
+    Request Body:
+        {
+            "source": "node_a",
+            "target": "node_b",
+            "label": "筛选：华东",
+            "animated": true,
+            "color": "#1890ff",
+            "filters": [{"column": "地区", "operator": "eq", "value": "华东"}],
+            "filter_mode": "append"   # append | replace
+        }
+    """
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    edge = story_mgr.add_edge(story_id, data)
+    if not edge:
+        return jsonify({'success': False, 'message': '添加连线失败'}), 400
+    return jsonify({
+        'success': True,
+        'edge': edge.to_dict(),
+    }), 201
+
+
+@api_bp.route('/story/<story_id>/edge/<edge_id>', methods=['PUT'])
+def update_story_edge(story_id, edge_id):
+    """更新连线（筛选条件、样式等）"""
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    edge = story_mgr.update_edge(story_id, edge_id, data)
+    if not edge:
+        return jsonify({'success': False, 'message': '连线不存在'}), 404
+    return jsonify({
+        'success': True,
+        'edge': edge.to_dict(),
+    }), 200
+
+
+@api_bp.route('/story/<story_id>/edge/<edge_id>', methods=['DELETE'])
+def delete_story_edge(story_id, edge_id):
+    """删除连线"""
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    ok = story_mgr.delete_edge(story_id, edge_id)
+    return jsonify({'success': ok, 'message': '删除成功' if ok else '连线不存在'}), (200 if ok else 404)
+
+
+# ---- 联动筛选 API ----
+
+@api_bp.route('/story/<story_id>/linked-filters', methods=['POST'])
+def compute_linked_filters(story_id):
+    """
+    计算激活某节点后，各目标图表应应用的联动筛选
+
+    Request Body:
+        {"trigger_node_id": "node_xxx"}
+
+    Response:
+        {
+            "success": true,
+            "trigger_node_id": "node_xxx",
+            "target_count": 2,
+            "targets": [
+                {
+                    "node_id": "target_node_1",
+                    "chart_id": "chart_xxx",
+                    "filters": [...],
+                    "filter_mode": "append"
+                },
+                ...
+            ]
+        }
+    """
+    story_mgr = get_story_manager()
+    if not story_mgr.get_story(story_id):
+        return jsonify({'success': False, 'message': '故事线不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    trigger_id = data.get('trigger_node_id', '')
+    if not trigger_id:
+        return jsonify({'success': False, 'message': '缺少 trigger_node_id'}), 400
+    result = story_mgr.compute_linked_filters(story_id, trigger_id)
+    return jsonify({
+        'success': True,
+        **result,
     }), 200
 
 

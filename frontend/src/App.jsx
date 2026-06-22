@@ -1,13 +1,21 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Layout, Typography, Tabs, message, Space, Button } from 'antd';
-import { UploadOutlined, DatabaseOutlined, LineChartOutlined, ShareAltOutlined, ReloadOutlined, FireOutlined } from '@ant-design/icons';
-import { uploadFile, getLineageGraph, updateCellAndAnalyze, generateChart, getDataset } from './services/api.js';
+import {
+  UploadOutlined, DatabaseOutlined, LineChartOutlined,
+  ShareAltOutlined, ReloadOutlined, FireOutlined,
+  FileTextOutlined,
+} from '@ant-design/icons';
+import {
+  uploadFile, getLineageGraph, updateCellAndAnalyze, generateChart, getDataset,
+} from './services/api.js';
 import FileUpload from './components/FileUpload.jsx';
 import DataPreview from './components/DataPreview.jsx';
 import FieldPanel from './components/FieldPanel.jsx';
 import ChartBuilder from './components/ChartBuilder.jsx';
 import ChartList from './components/ChartList.jsx';
 import LineageGraph from './components/LineageGraph.jsx';
+import StoryList from './components/StoryList.jsx';
+import StoryCanvas from './components/StoryCanvas.jsx';
 
 const { Header, Sider, Content } = Layout;
 const { Title } = Typography;
@@ -21,6 +29,9 @@ export default function App() {
   const [impactResults, setImpactResults] = useState({});
   const [loading, setLoading] = useState(false);
   const [lastModified, setLastModified] = useState(null);
+  const [activeTab, setActiveTab] = useState('data');
+  const [activeStory, setActiveStory] = useState(null);  // 正在编辑的故事线
+  const [storyRefreshKey, setStoryRefreshKey] = useState(0);
 
   const refreshLineage = useCallback(async () => {
     try {
@@ -171,6 +182,29 @@ export default function App() {
     message.info('已清除影响高亮');
   };
 
+  const handleOpenStory = (story) => {
+    setActiveStory(story);
+  };
+
+  const handleBackFromStory = () => {
+    setActiveStory(null);
+    setStoryRefreshKey(k => k + 1);
+  };
+
+  if (activeStory) {
+    return (
+      <div className="app-story-mode">
+        <StoryCanvas
+          story={activeStory}
+          charts={charts}
+          dataset={dataset}
+          onBack={handleBackFromStory}
+          onSave={handleBackFromStory}
+        />
+      </div>
+    );
+  }
+
   return (
     <Layout className="app-layout">
       <Header className="app-header">
@@ -223,7 +257,8 @@ export default function App() {
         </Sider>
         <Content className="app-content">
           <Tabs
-            defaultActiveKey="data"
+            activeKey={activeTab}
+            onChange={setActiveTab}
             size="large"
             items={[
               {
@@ -268,6 +303,19 @@ export default function App() {
                     <LineageGraph
                       data={lineageData}
                       impactResults={impactResults}
+                    />
+                  </div>
+                )
+              },
+              {
+                key: 'story',
+                label: <span><FileTextOutlined />故事线</span>,
+                children: (
+                  <div className="tab-content story-tab">
+                    <StoryList
+                      dataset={dataset}
+                      onOpenStory={handleOpenStory}
+                      onRefresh={storyRefreshKey}
                     />
                   </div>
                 )
