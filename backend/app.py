@@ -5,6 +5,7 @@ Flask应用主入口
 启动命令: python app.py
 """
 
+import os
 import json
 import numpy as np
 import pandas as pd
@@ -15,7 +16,8 @@ from flask_cors import CORS
 from src.models import DAGManager
 from src.data_service import DatasetManager
 from src.lineage_service import LineageService
-from src.api_routes import api_bp
+from src.api_routes import api_bp, register_services
+from src.cache_service import CacheService
 
 
 class NumpyJSONProvider(DefaultJSONProvider):
@@ -66,17 +68,25 @@ def create_app() -> Flask:
         },
     )
 
+    # ---- v2: 初始化 CacheService ----
+    # 优先从环境变量 REDIS_URL 读取，未配置则回退到内存缓存
+    redis_url = os.environ.get('REDIS_URL')
+    cache = CacheService(redis_url=redis_url, use_memory_fallback=True, ttl=24*3600)
+    print(f"[CacheService] Backend: {'redis' if cache.is_redis_available else 'memory-fallback'}")
+
     # 初始化全局服务实例
     dataset_manager = DatasetManager()
     dag_manager = DAGManager()
-    lineage_service = LineageService(dataset_manager, dag_manager)
+    lineage_service = LineageService(dataset_manager, dag_manager, cache=cache)
 
     # 将服务实例存储到app.config中
     app.config['DATASET_MANAGER'] = dataset_manager
     app.config['DAG_MANAGER'] = dag_manager
     app.config['LINEAGE_SERVICE'] = lineage_service
+    app.config['CACHE_SERVICE'] = cache
 
-    # 注册API蓝图
+    # 注册API蓝图 + 传递服务引用
+    register_services(dataset_manager, dag_manager, lineage_service)
     app.register_blueprint(api_bp)
 
     # 根路由

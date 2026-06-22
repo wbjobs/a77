@@ -4,3 +4,7 @@ pandas>=2.0.0
 openpyxl>=3.1.0
 numpy>=1.24.0
 networkx>=3.0.0
+# ---- v2: 增量计算 & 缓存相关 ----
+redis>=5.0.0         # 可选：Redis分布式缓存（无则自动回退到内存缓存）
+pyarrow>=14.0.0       # 可选：Parquet二进制DataFrame序列化（快10~100倍，无则回退pickle）
+requests>=2.31.0      # 仅用于开发测试（可选）

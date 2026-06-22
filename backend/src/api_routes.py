@@ -9,6 +9,7 @@ API路由模块
 """
 
 from flask import Blueprint, request, jsonify, current_app
+from typing import Dict, Any, Tuple, Optional
 
 from .data_service import (
     DatasetManager,
@@ -21,14 +22,36 @@ from .lineage_service import LineageService
 # 创建Blueprint
 api_bp = Blueprint('api', __name__, url_prefix='/api')
 
+# ---- 全局服务引用（支持两种初始化方式）----
+_services: Dict[str, Any] = {}
+
+
+def register_services(
+    dataset_manager: DatasetManager,
+    dag_manager: DAGManager,
+    lineage_service: LineageService,
+) -> None:
+    """
+    【显式注册服务】初始化时直接注入服务实例
+    与 current_app.config 方式并行，确保服务可用
+    """
+    _services['dataset_manager'] = dataset_manager
+    _services['dag_manager'] = dag_manager
+    _services['lineage_service'] = lineage_service
+
 
 def get_services():
     """
     获取全局服务实例
-
-    Returns:
-        (dataset_manager, dag_manager, lineage_service)
+    优先使用显式注册的服务（register_services方式），
+    回退到 Flask current_app.config 方式
     """
+    if _services:
+        return (
+            _services['dataset_manager'],
+            _services['dag_manager'],
+            _services['lineage_service'],
+        )
     return (
         current_app.config['DATASET_MANAGER'],
         current_app.config['DAG_MANAGER'],
@@ -254,15 +277,18 @@ def update_dataset_cell(dataset_id):
             'message': error or 'Failed to update cell',
         }), 400
 
-    # 执行影响分析
+    # 执行影响分析（元数据级评分）
     impact_analysis = lineage_service.analyze_impact(
         dataset_id, row_index, column_name, old_val, new_value
     )
 
-    # 刷新受影响的图表数据
-    refreshed_count = lineage_service.refresh_all_charts_for_dataset(dataset_id)
+    # 【v2】增量重算受影响子图（只重跑 changed_columns={column_name} 相关的节点）
+    incremental_result = lineage_service.incremental_update(
+        dataset_id, changed_columns={column_name},
+    )
+    refreshed_count = len(incremental_result.get('affected_charts', []))
 
-    return jsonify({
+    resp = {
         'success': True,
         'dataset_id': dataset_id,
         'updated': {
@@ -273,8 +299,26 @@ def update_dataset_cell(dataset_id):
         },
         'impact_analysis': impact_analysis,
         'refreshed_charts': refreshed_count,
-        'message': 'Cell updated successfully',
-    }), 200
+        # ---- v2 新增：增量计算性能 & 缓存统计 ----
+        'incremental': {
+            'success': incremental_result.get('success'),
+            'perf': incremental_result.get('perf', {}),
+            'cache_stats': incremental_result.get('cache_stats', {}),
+            'updated_nodes': incremental_result.get('updated_nodes', []),
+            'skipped_nodes': incremental_result.get('skipped_nodes', []),
+            'cache_hit_nodes': incremental_result.get('cache_hit_nodes', []),
+            'recalculated_nodes': incremental_result.get('recalculated_nodes', []),
+        },
+        'refreshed_chart_data': [
+            {'chart_id': c['chart_id'], 'title': c.get('title', ''),
+             'chart_type': c.get('chart_type', ''),
+             'node_version': c.get('node_version', 0),
+             'data': c.get('new_data', [])}
+            for c in incremental_result.get('affected_charts', [])
+        ],
+        'message': 'Cell updated successfully (incremental recompute)',
+    }
+    return jsonify(resp), 200
 
 
 @api_bp.route('/chart/create', methods=['POST'])
@@ -678,15 +722,112 @@ def list_charts():
     }), 200
 
 
+# ============================================================
+#  【v2 新增】性能监控 & 缓存管理接口
+# ============================================================
+
+@api_bp.route('/dag/perf', methods=['GET'])
+def dag_performance():
+    """
+    获取DAG图的性能统计（各类节点计算耗时、重算次数、脏数据量等）
+    
+    Response (200 OK):
+        {
+            "success": true,
+            "stats": {
+                "total_nodes": 8,
+                "total_edges": 7,
+                "dirty_nodes": 0,
+                "cumulative_calc_ms": 32.4,
+                "cumulative_recalcs": 8,
+                "avg_calc_ms_per_node": 4.05,
+                "by_type": {
+                    "raw_data": {"count":1, ...},
+                    "filter": {...},
+                    "group_agg": {...},
+                    "sort": {...},
+                    "chart": {...},
+                }
+            }
+        }
+    """
+    _, _, lineage_service = get_services()
+    return jsonify({
+        'success': True,
+        'stats': lineage_service.get_dag_performance(),
+    }), 200
+
+
+@api_bp.route('/cache/stats', methods=['GET'])
+def cache_stats():
+    """
+    获取缓存服务统计信息（命中率、条目数、后端类型等）
+    
+    Response (200 OK):
+        {
+            "success": true,
+            "stats": {
+                "backend": "redis",  # 或 "memory" / "disabled"
+                "hits": 12,
+                "misses": 3,
+                "hit_rate": 0.8,
+                "skipped_via_lineage": 5,
+                "recalculated": 3,
+                "total_time_ms": 20.4,
+                "memory_entries": 15
+            }
+        }
+    """
+    _, _, lineage_service = get_services()
+    return jsonify({
+        'success': True,
+        'stats': lineage_service.get_cache_stats(),
+    }), 200
+
+
+@api_bp.route('/cache/clear', methods=['POST'])
+def clear_cache():
+    """
+    清空缓存（按节点类型前缀或全部）
+    
+    Request Body (JSON):
+        {
+            "prefix": "filter"  # 可选：raw_data/filter/group_agg/sort/chart
+                                # 不传或为空则清空全部
+        }
+    
+    Response (200 OK):
+        {"success": true, "cleared_count": 12}
+    """
+    _, _, lineage_service = get_services()
+    data = request.get_json(silent=True) or {}
+    prefix = data.get('prefix', '') or ''
+    count = lineage_service.clear_cache(prefix)
+    return jsonify({
+        'success': True,
+        'cleared_count': count,
+        'prefix': prefix or 'all',
+    }), 200
+
+
 @api_bp.route('/health', methods=['GET'])
 def health_check():
     """
-    健康检查端点
-
-    Response (200 OK):
-        {"status": "ok", "message": "Data Lineage Platform API is running"}
+    健康检查端点（扩展：包含缓存和DAG状态）
     """
+    _, _, lineage_service = get_services()
+    dag_stats = lineage_service.get_dag_performance()
+    cache_stats = lineage_service.get_cache_stats()
     return jsonify({
         'status': 'ok',
-        'message': 'Data Lineage Platform API is running',
+        'message': 'Data Lineage Platform API is running (v2: incremental+cache)',
+        'version': '2.0.0',
+        'features': {
+            'incremental_update': True,
+            'column_lineage': True,
+            'redis_cache': cache_stats.get('backend') == 'redis',
+            'memory_cache_fallback': cache_stats.get('backend') in ('redis', 'memory'),
+        },
+        'dag': {k: dag_stats.get(k) for k in ('total_nodes', 'total_edges', 'dirty_nodes')},
+        'cache': {k: cache_stats.get(k) for k in ('backend', 'hit_rate', 'hits', 'misses', 'skipped_via_lineage')},
     }), 200
